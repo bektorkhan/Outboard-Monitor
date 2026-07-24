@@ -1,0 +1,260 @@
+esphome:
+  name: esp32-s3-touch
+  friendly_name: esp32-s3-touch
+  on_boot:
+    priority: 600
+    then:
+      - script.execute: wake_up_script
+
+esp32:
+  board: esp32-s3-devkitm-1
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+    # Ensure you have !secret ota_password in secrets.yaml
+    password: !secret ota_password 
+    on_progress:
+      then: []
+
+logger:
+  level: DEBUG
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+i2c:
+  sda: GPIO47
+  scl: GPIO48
+  scan: true
+
+# Remove this if not using another SPI device explicitly, 
+# or define it carefully if you need to share the bus. 
+# For M5 T-Embed with CST816 and Display, usually handled by their respective components.
+spi:
+  clk_pin: GPIO10
+  mosi_pin: GPIO13
+
+touchscreen:
+  platform: cst816
+  id: my_touchscreen
+  interrupt_pin: GPIO21
+  reset_pin: GPIO17
+  # Ensure these calibration values match the PHYSICAL orientation of the screen before LVGL rotation.
+  calibration:
+    x_min: 4
+    x_max: 317
+    y_min: 1
+    y_max: 160
+
+one_wire:
+  - platform: gpio
+    pin: GPIO02  # CHECK THIS PIN! GPIO2 might be internal LED on some boards. Try GPIO4 or GPIO5 if no data.
+    id: one_wire_bus
+
+sensor:
+  - platform: dallas_temp
+    name: "Air Intake"
+    id: air_intake_temp
+    index: 0
+    one_wire_id: one_wire_bus
+    accuracy_decimals: 1
+    filters:
+      - sliding_window_moving_average:
+          window_size: 3
+
+  - platform: dallas_temp
+    name: "Water Intake"
+    id: water_intake_temp
+    index: 1
+    one_wire_id: one_wire_bus
+    accuracy_decimals: 1
+    filters:
+      - sliding_window_moving_average:
+          window_size: 3
+
+  - platform: dallas_temp
+    name: "Motor Head"
+    id: motor_head_temp
+    index: 2
+    one_wire_id: one_wire_bus
+    accuracy_decimals: 1
+    filters:
+      - sliding_window_moving_average:
+          window_size: 3
+
+  - platform: adc
+    pin: GPIO05
+    name: "Oil Pressure Bar"
+    id: oil_voltage
+    update_interval: 1s
+    attenuation: 12db
+    unit_of_measurement: "Bar"
+    accuracy_decimals: 3
+
+  - platform: template
+    name: "Oil Pressure"
+    lambda: |-
+      return id(oil_voltage).state; 
+    unit_of_measurement: "Bar"
+    accuracy_decimals: 2
+    update_interval: 1s
+
+# Unified interval for UI updates only
+interval:
+  - interval: 1s
+    then:
+      - lvgl.label.update:
+          id: air_temp_label
+          text: !lambda |-
+            static char buf[32];
+            if (isnan(id(air_intake_temp).state))
+              return "Air In: N/A";
+            snprintf(buf, sizeof(buf), "Air In: %.0f °C", id(air_intake_temp).state);
+            return buf;
+      - lvgl.label.update:
+          id: water_temp_label
+          text: !lambda |-
+            static char buf[32];
+            if (isnan(id(water_intake_temp).state))
+              return "Water: N/A";
+            snprintf(buf, sizeof(buf), "Water: %.0f °C", id(water_intake_temp).state);
+            return buf;
+      - lvgl.label.update:
+          id: motor_temp_label
+          text: !lambda |-
+            static char buf[32];
+            if (isnan(id(motor_head_temp).state))
+              return "Motor: N/A";
+            snprintf(buf, sizeof(buf), "Motor: %.0f °C", id(motor_head_temp).state);
+            return buf;
+      - lvgl.widget.refresh:
+
+display:
+  - platform: mipi_spi
+    id: tft_ha
+    model: T-EMBED
+    dc_pin: GPIO11
+    cs_pin: GPIO12
+    reset_pin: GPIO9
+    rotation: 0 # Physical orientation
+    dimensions:
+      width: 172
+      height: 320
+      offset_width: 34
+    data_rate: 40MHz
+
+output:
+  - platform: ledc
+    id: backlight
+    pin:
+      number: GPIO14
+      inverted: true
+
+script:
+  - id: wake_up_script
+    then:
+      - output.set_level:
+          id: backlight
+          level: 100%
+
+lvgl:
+  displays:
+    - tft_ha
+  touchscreens:
+    - my_touchscreen
+  rotation: 90 # Logical rotation of the UI
+  pages:
+    - id: main_page
+      bg_color: 0x000000
+      bg_opa: cover
+      widgets:
+        - obj:
+            x: 10
+            y: 10
+            widgets:
+              - label:
+                  text: "Temperatures"
+                  text_font: montserrat_36
+                  text_color: 0xFFFFFF
+
+        - obj:
+            x: 10
+            y: 0
+            width: 250
+            height: 82
+            outline_width: 0
+            border_width: 0
+            radius: 8
+            bg_color: 0x000000
+            bg_opa: cover
+            widgets:
+              - label:
+                  id: air_temp_label
+                  width: 250
+                  height: 48
+                  text: !lambda |-
+                    static char buf[32];
+                    if (isnan(id(air_intake_temp).state))
+                      return "Air In: N/A";
+                    snprintf(buf, sizeof(buf), "Air In: %.0f °C", id(air_intake_temp).state);
+                    return buf;
+                  text_font: montserrat_36
+                  text_color: 0xFFFFFF
+                  text_align: left
+
+        - obj:
+            x: 10
+            y: 52
+            width: 250
+            height: 82
+            outline_width: 0
+            border_width: 0
+            radius: 8
+            bg_color: 0x000000
+            bg_opa: cover
+            widgets:
+              - label:
+                  id: water_temp_label
+                  width: 250
+                  height: 48
+                  text: !lambda |-
+                    static char buf[32];
+                    if (isnan(id(water_intake_temp).state))
+                      return "Water: N/A";
+                    snprintf(buf, sizeof(buf), "Water: %.0f °C", id(water_intake_temp).state);
+                    return buf;
+                  text_font: montserrat_36
+                  text_color: 0xFFFFFF
+                  text_align: left
+
+        - obj:
+            x: 10
+            y: 106
+            width: 250
+            height: 82
+            outline_width: 0
+            border_width: 0
+            radius: 8
+            bg_color: 0x000000
+            bg_opa: cover
+            widgets:
+              - label:
+                  id: motor_temp_label
+                  width: 250
+                  height: 48
+                  text: !lambda |-
+                    static char buf[32];
+                    if (isnan(id(motor_head_temp).state))
+                      return "Motor: N/A";
+                    snprintf(buf, sizeof(buf), "Motor: %.0f °C", id(motor_head_temp).state);
+                    return buf;
+                  text_font: montserrat_36
+                  text_color: 0xFFFFFF
+                  text_align: left
